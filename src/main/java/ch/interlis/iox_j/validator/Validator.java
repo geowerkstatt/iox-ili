@@ -138,6 +138,8 @@ import ch.interlis.iox.StartBasketEvent;
 import ch.interlis.iox_j.IoxIntersectionException;
 import ch.interlis.iox_j.IoxInvalidDataException;
 import ch.interlis.iox_j.PipelinePool;
+import ch.interlis.iox_j.jts.Iox2jts;
+import ch.interlis.iox_j.jts.Iox2jtsException;
 import ch.interlis.iox_j.jts.Iox2jtsext;
 import ch.interlis.iox_j.logging.LogEventFactory;
 import ch.interlis.iox_j.utility.ReaderFactory;
@@ -3405,17 +3407,23 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 				Type type = existenceConstraint.getRestrictedAttribute().getType().resolveAliases();
 				Iterator<ObjectPath> requiredInIterator = existenceConstraint.iteratorRequiredIn();
 				boolean valueExists = false;
+				// line -> coord: the control point missing in the first COORD alternative, reported if no alternative is satisfied
+				IomObject reportedControlPoint = null;
 				Viewable otherClass = null;
 				while (!valueExists && requiredInIterator.hasNext()) {
 					ObjectPath otherAttrPath = (ObjectPath)requiredInIterator.next();
 					String otherAttrName = otherAttrPath.toString();
 					otherClass = otherAttrPath.getRoot();
-					// POLYLINE/SURFACE/AREA REQUIRED IN COORD: all control points of the geometry must exist in the coords
+					// POLYLINE/SURFACE/AREA REQUIRED IN COORD: all control points of the geometry must exist in the coords of this alternative
 					Type otherType = otherAttrPath.getType().resolveAliases();
 					if(type instanceof LineType && otherType instanceof CoordType){
 						HashSet<String> conditionCoordValues = getExistenceConstraintCoordValues(otherAttrPath, otherClass, otherAttrName);
 						IomObject geometry = iomObj.getattrobj(restrictedAttrName, 0);
-						valueExists = geometry==null || containsAllControlPoints(conditionCoordValues, geometry);
+						IomObject missing = geometry==null ? null : findMissingControlPoint(conditionCoordValues, geometry);
+						valueExists = missing==null;
+						if(reportedControlPoint==null){
+							reportedControlPoint = missing;
+						}
 						continue;
 					}
 					String attrValueThisObj = iomObj.getattrvalue(restrictedAttrName);
@@ -3476,6 +3484,14 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 					}
 				}
 				if (!valueExists){
+                    // the coordinate that was searched for is the location of the error: the missing control point, or the COORD value itself
+                    IomObject searchedCoord = reportedControlPoint;
+                    if(searchedCoord==null && type instanceof CoordType){
+                        searchedCoord = iomObj.getattrobj(restrictedAttrName, 0);
+                    }
+                    String searchedValue = searchedCoord!=null ? formatCoord(searchedCoord) : iomObj.getattrvalue(restrictedAttrName);
+                    String msgKey = reportedControlPoint!=null ? "validateExistenceConstraint.controlPointXOfTheAttributeWasNotFoundInTheConditionClass"
+                            : "validateExistenceConstraint.valueXOfTheAttributeWasNotFoundInTheConditionClass";
                     String actualLanguage = Locale.getDefault().getLanguage();
                     String msg = validationConfig.getConfigValue(constraintName, ValidationConfig.MSG+"_"+actualLanguage);
                     if (msg == null) {
@@ -3483,7 +3499,9 @@ public class Validator implements ch.interlis.iox.IoxValidator {
                     }
                     if(msg!=null && msg.length()>0){
                         msg = String.format("%s %s", msg, getDisplayName(existenceConstraint));
-                        logMsg(checkConstraint,msg);
+                        logMsg(checkConstraint, searchedCoord, msg);
+                    } else if(searchedValue!=null){
+                        logMsg(checkConstraint, searchedCoord, rsrc.getString(msgKey), getDisplayName(existenceConstraint), restrictedAttrName, iomObj.getobjecttag(), searchedValue);
                     } else {
                         logMsg(checkConstraint, rsrc.getString("validateExistenceConstraint.valueOfTheAttributeWasNotFoundInTheConditionClass"), getDisplayName(existenceConstraint), restrictedAttrName.toString(), iomObj.getobjecttag().toString());
                     }
@@ -3835,25 +3853,36 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 	}
 
 	/**
-	 * Checks that all control points (the end points of all COORD and ARC elements nested anywhere in the
-	 * given geometry) are contained in coordValues. The intermediate point (A1/A2) of an ARC is not a
-	 * control point (reference manual 3.8.12.2) and is not checked.
+	 * Returns the first control point (the end point of a COORD or ARC element nested anywhere in the
+	 * given geometry, in transfer order) that is not contained in coordValues, or null if all are contained.
+	 * The intermediate point (A1/A2) of an ARC is not a control point (reference manual 3.8.12.2) and is not checked.
 	 */
-	private boolean containsAllControlPoints(HashSet<String> coordValues, IomObject geometry){
+	private IomObject findMissingControlPoint(HashSet<String> coordValues, IomObject geometry){
 		String tag = geometry.getobjecttag();
 		if(Iom_jObject.COORD.equals(tag) || Iom_jObject.ARC.equals(tag)){
-			return coordValues.contains(getCoordKey(geometry.getattrvalue(Iom_jObject.COORD_C1), geometry.getattrvalue(Iom_jObject.COORD_C2), geometry.getattrvalue(Iom_jObject.COORD_C3)));
+			boolean found = coordValues.contains(getCoordKey(geometry.getattrvalue(Iom_jObject.COORD_C1), geometry.getattrvalue(Iom_jObject.COORD_C2), geometry.getattrvalue(Iom_jObject.COORD_C3)));
+			return found ? null : geometry;
 		}
 		for(int i=0;i<geometry.getattrcount();i++){
 			String attrName = geometry.getattrname(i);
 			for(int j=0;j<geometry.getattrvaluecount(attrName);j++){
 				IomObject child = geometry.getattrobj(attrName, j);
-				if(child!=null && !containsAllControlPoints(coordValues, child)){
-					return false;
+				IomObject missing = child==null ? null : findMissingControlPoint(coordValues, child);
+				if(missing!=null){
+					return missing;
 				}
 			}
 		}
-		return true;
+		return null;
+	}
+
+	/**
+	 * Formats the point of a COORD or ARC as "C1", "C1, C2" or "C1, C2, C3" with the values as in the transfer.
+	 */
+	private String formatCoord(IomObject coord){
+		String c2 = coord.getattrvalue(Iom_jObject.COORD_C2);
+		String c3 = coord.getattrvalue(Iom_jObject.COORD_C3);
+		return coord.getattrvalue(Iom_jObject.COORD_C1) + (c2!=null ? ", " + c2 : "") + (c3!=null ? ", " + c3 : "");
 	}
 
 	private String getCoordKey(String c1, String c2, String c3){
@@ -5407,6 +5436,31 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 		 }else{
 			 errs.addEvent(errFact.logErrorMsg(msg, args));
 		 }
+	}
+
+	/**
+	 * Logs the message at the point of the given COORD or ARC instead of the default coordinate of the object.
+	 * Falls back to the default coordinate if coord is null or has no valid C1/C2.
+	 */
+	private void logMsg(String validateKind, IomObject coord, String msg, String... args){
+		Coordinate point = null;
+		try{
+			point = Iox2jts.coord2JTS(coord);
+		}catch(Iox2jtsException e){
+			// invalid coordinate values are reported by the attribute value validation
+		}
+		if(point==null){
+			logMsg(validateKind, msg, args);
+		}else if(ValidationConfig.OFF.equals(validateKind)){
+			// skip it
+		}else{
+			Double z = Double.isNaN(point.z) ? null : point.z;
+			if(ValidationConfig.WARNING.equals(validateKind)){
+				errs.addEvent(errFact.logWarningMsg(msg, point.x, point.y, z, args));
+			}else{
+				errs.addEvent(errFact.logErrorMsg(msg, point.x, point.y, z, args));
+			}
+		}
 	}
 
 	private void logMsg(String validateKind, IoxIntersectionException intersectionException) {
