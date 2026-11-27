@@ -8,6 +8,7 @@ import org.junit.Test;
 import ch.interlis.ili2c.metamodel.TransferDescription;
 import ch.interlis.iom.IomObject;
 import ch.interlis.iom_j.Iom_jObject;
+import ch.interlis.iox.IoxLogEvent;
 
 /**
  * EXISTENCE CONSTRAINT of a POLYLINE/SURFACE/AREA attribute against a COORD attribute
@@ -108,6 +109,27 @@ public class ExistenceConstraintsGeometry23Test {
                 punkt("p5", "500000.000", "100000.000"),
                 punkt("p6", "500400.000", "100010.000"));
         assertSingleError(logger, "Existence constraint ExistenceConstraintsGeometry23.Topic.Linie.Constraint1 is violated! The control point <500300.000, 100000.000> of the attribute Geometrie of ExistenceConstraintsGeometry23.Topic.Linie was not found in the condition class.");
+        IoxLogEvent err = logger.getErrs().get(0);
+        assertEquals(500300.0, err.getGeomC1(), 0.0);
+        assertEquals(100000.0, err.getGeomC2(), 0.0);
+    }
+
+    // A custom message is kept as it is, the error is still located at the missing control point.
+    @Test
+    public void polylineOneVertexMissingCustomMessage_Fail() {
+        IomObject line = linie("l1",
+                IomObjectHelper.createCoord("500000.000", "100000.000"),
+                IomObjectHelper.createCoord("500300.000", "100000.000"));
+        ValidationConfig modelConfig = new ValidationConfig();
+        modelConfig.setConfigValue(ValidationConfig.PARAMETER, ValidationConfig.ALL_OBJECTS_ACCESSIBLE, ValidationConfig.TRUE);
+        modelConfig.setConfigValue(LINIE + ".Constraint1", ValidationConfig.MSG, "Stuetzpunkt fehlt");
+        LogCollector logger = ValidatorTestHelper.validateObjects(td, TOPIC, "b1", modelConfig,
+                line,
+                punkt("p1", "500000.000", "100000.000"));
+        assertSingleError(logger, "Stuetzpunkt fehlt ExistenceConstraintsGeometry23.Topic.Linie.Constraint1");
+        IoxLogEvent err = logger.getErrs().get(0);
+        assertEquals(500300.0, err.getGeomC1(), 0.0);
+        assertEquals(100000.0, err.getGeomC2(), 0.0);
     }
 
     @Test
@@ -203,6 +225,10 @@ public class ExistenceConstraintsGeometry23Test {
                 punkt3d("p1", "500000.000", "100000.000", "400.000"),
                 punkt3d("p2", "500100.000", "100050.000", "999.000"));
         assertSingleError(logger, "Existence constraint ExistenceConstraintsGeometry23.Topic.Linie3d.Constraint1 is violated! The control point <500100.000, 100050.000, 410.000> of the attribute Geometrie of ExistenceConstraintsGeometry23.Topic.Linie3d was not found in the condition class.");
+        IoxLogEvent err = logger.getErrs().get(0);
+        assertEquals(500100.0, err.getGeomC1(), 0.0);
+        assertEquals(100050.0, err.getGeomC2(), 0.0);
+        assertEquals(410.0, err.getGeomC3(), 0.0);
     }
 
     @Test
@@ -387,7 +413,7 @@ public class ExistenceConstraintsGeometry23Test {
         assertSingleError(logger, "Existence constraint ExistenceConstraintsGeometry23.Topic.Gebiet.Constraint1 is violated! The control point <500100.000, 100000.000> of the attribute Geometrie of ExistenceConstraintsGeometry23.Topic.Gebiet was not found in the condition class.");
     }
 
-    // Geometry without a condition object at all.
+    // Geometry without a condition object at all: the first control point is reported.
     @Test
     public void polylineNoPointsAtAll_Fail() {
         IomObject line = linie("l1",
