@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -3407,8 +3408,8 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 				Type type = existenceConstraint.getRestrictedAttribute().getType().resolveAliases();
 				Iterator<ObjectPath> requiredInIterator = existenceConstraint.iteratorRequiredIn();
 				boolean valueExists = false;
-				// line -> coord: the control point missing in the first COORD alternative, reported if no alternative is satisfied
-				IomObject reportedControlPoint = null;
+				// line -> coord: the control points missing in the first COORD alternative, reported if no alternative is satisfied
+				Collection<IomObject> reportedControlPoints = null;
 				Viewable otherClass = null;
 				while (!valueExists && requiredInIterator.hasNext()) {
 					ObjectPath otherAttrPath = (ObjectPath)requiredInIterator.next();
@@ -3419,10 +3420,10 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 					if(type instanceof LineType && otherType instanceof CoordType){
 						HashSet<String> conditionCoordValues = getExistenceConstraintCoordValues(otherAttrPath, otherClass, otherAttrName);
 						IomObject geometry = iomObj.getattrobj(restrictedAttrName, 0);
-						IomObject missing = geometry==null ? null : findMissingControlPoint(conditionCoordValues, geometry);
-						valueExists = missing==null;
-						if(reportedControlPoint==null){
-							reportedControlPoint = missing;
+						Collection<IomObject> missing = getMissingControlPoints(conditionCoordValues, geometry);
+						valueExists = missing.isEmpty();
+						if(reportedControlPoints==null){
+							reportedControlPoints = missing;
 						}
 						continue;
 					}
@@ -3484,26 +3485,25 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 					}
 				}
 				if (!valueExists){
-                    // the coordinate that was searched for is the location of the error: the missing control point, or the COORD value itself
-                    IomObject searchedCoord = reportedControlPoint;
-                    if(searchedCoord==null && type instanceof CoordType){
-                        searchedCoord = iomObj.getattrobj(restrictedAttrName, 0);
-                    }
-                    String searchedValue = searchedCoord!=null ? formatCoord(searchedCoord) : iomObj.getattrvalue(restrictedAttrName);
-                    String msgKey = reportedControlPoint!=null ? "validateExistenceConstraint.controlPointXOfTheAttributeWasNotFoundInTheConditionClass"
+                    // one message per searched coordinate, located there: each missing control point, or the COORD value itself
+                    Collection<IomObject> searchedCoords = reportedControlPoints!=null ? reportedControlPoints
+                            : Collections.singletonList(type instanceof CoordType ? iomObj.getattrobj(restrictedAttrName, 0) : null);
+                    String msgKey = reportedControlPoints!=null ? "validateExistenceConstraint.controlPointXOfTheAttributeWasNotFoundInTheConditionClass"
                             : "validateExistenceConstraint.valueXOfTheAttributeWasNotFoundInTheConditionClass";
                     String actualLanguage = Locale.getDefault().getLanguage();
                     String msg = validationConfig.getConfigValue(constraintName, ValidationConfig.MSG+"_"+actualLanguage);
                     if (msg == null) {
                         msg=validationConfig.getConfigValue(constraintName, ValidationConfig.MSG);
                     }
-                    if(msg!=null && msg.length()>0){
-                        msg = String.format("%s %s", msg, getDisplayName(existenceConstraint));
-                        logMsg(checkConstraint, searchedCoord, msg);
-                    } else if(searchedValue!=null){
-                        logMsg(checkConstraint, searchedCoord, rsrc.getString(msgKey), getDisplayName(existenceConstraint), restrictedAttrName, iomObj.getobjecttag(), searchedValue);
-                    } else {
-                        logMsg(checkConstraint, rsrc.getString("validateExistenceConstraint.valueOfTheAttributeWasNotFoundInTheConditionClass"), getDisplayName(existenceConstraint), restrictedAttrName.toString(), iomObj.getobjecttag().toString());
+                    for(IomObject searchedCoord : searchedCoords){
+                        String searchedValue = searchedCoord!=null ? formatCoord(searchedCoord) : iomObj.getattrvalue(restrictedAttrName);
+                        if(msg!=null && msg.length()>0){
+                            logMsg(checkConstraint, searchedCoord, String.format("%s %s", msg, getDisplayName(existenceConstraint)));
+                        } else if(searchedValue!=null){
+                            logMsg(checkConstraint, searchedCoord, rsrc.getString(msgKey), getDisplayName(existenceConstraint), restrictedAttrName, iomObj.getobjecttag(), searchedValue);
+                        } else {
+                            logMsg(checkConstraint, rsrc.getString("validateExistenceConstraint.valueOfTheAttributeWasNotFoundInTheConditionClass"), getDisplayName(existenceConstraint), restrictedAttrName.toString(), iomObj.getobjecttag().toString());
+                        }
                     }
 				}
 			}
@@ -3853,27 +3853,41 @@ public class Validator implements ch.interlis.iox.IoxValidator {
 	}
 
 	/**
-	 * Returns the first control point (the end point of a COORD or ARC element nested anywhere in the
-	 * given geometry, in transfer order) that is not contained in coordValues, or null if all are contained.
-	 * The intermediate point (A1/A2) of an ARC is not a control point (reference manual 3.8.12.2) and is not checked.
+	 * Returns the control points (the end points of the COORD and ARC elements nested anywhere in the given geometry)
+	 * that are not contained in coordValues, in transfer order. A coordinate that occurs several times in the geometry
+	 * (e.g. start and end point of a closed line) is returned once. The intermediate point (A1/A2) of an ARC is not a
+	 * control point (reference manual 3.8.12.2) and is not checked.
 	 */
-	private IomObject findMissingControlPoint(HashSet<String> coordValues, IomObject geometry){
+	private Collection<IomObject> getMissingControlPoints(HashSet<String> coordValues, IomObject geometry){
+		Map<String, IomObject> missing = new LinkedHashMap<String, IomObject>();
+		if(geometry!=null){
+			addMissingControlPoints(coordValues, geometry, missing);
+		}
+		return missing.values();
+	}
+
+	/**
+	 * Adds the control points of the geometry that are not contained in coordValues to result, keyed by coordinate
+	 * (see getMissingControlPoints).
+	 */
+	private void addMissingControlPoints(HashSet<String> coordValues, IomObject geometry, Map<String, IomObject> result){
 		String tag = geometry.getobjecttag();
 		if(Iom_jObject.COORD.equals(tag) || Iom_jObject.ARC.equals(tag)){
-			boolean found = coordValues.contains(getCoordKey(geometry.getattrvalue(Iom_jObject.COORD_C1), geometry.getattrvalue(Iom_jObject.COORD_C2), geometry.getattrvalue(Iom_jObject.COORD_C3)));
-			return found ? null : geometry;
+			String key = getCoordKey(geometry.getattrvalue(Iom_jObject.COORD_C1), geometry.getattrvalue(Iom_jObject.COORD_C2), geometry.getattrvalue(Iom_jObject.COORD_C3));
+			if(!coordValues.contains(key) && !result.containsKey(key)){
+				result.put(key, geometry);
+			}
+			return;
 		}
 		for(int i=0;i<geometry.getattrcount();i++){
 			String attrName = geometry.getattrname(i);
 			for(int j=0;j<geometry.getattrvaluecount(attrName);j++){
 				IomObject child = geometry.getattrobj(attrName, j);
-				IomObject missing = child==null ? null : findMissingControlPoint(coordValues, child);
-				if(missing!=null){
-					return missing;
+				if(child!=null){
+					addMissingControlPoints(coordValues, child, result);
 				}
 			}
 		}
-		return null;
 	}
 
 	/**
